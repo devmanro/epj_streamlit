@@ -101,7 +101,7 @@ def _sfm_clear_upload():
 def _df_to_temp_excel(df: pd.DataFrame, stem: str = "sfm_export") -> str:
     """Write df to a temporary Excel file inside UPLOAD_DIR and return the path."""
     os.makedirs(UPLOAD_DIR, exist_ok=True)
-    tmp_path = os.path.join(UPLOAD_DIR, f"_tmp_{stem}.xlsx")
+    tmp_path = os.path.join(UPLOAD_DIR, f"{stem}.xlsx")
     
     # Strip timezone info from any datetime columns to satisfy Excel/openpyxl
     df_export = df.copy()

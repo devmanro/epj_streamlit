@@ -19,6 +19,7 @@ from assets.constants.constants import (
 )
 from tools.tools import group_sourcefile_by_client,apply_summary_conditional_formatting,get_manual_color
 
+
 # to DEFINE THE TITLE OF SHIP
 def style_header_cell(ws, text, cell_range="C1:J1", bg_color="D3D3D3", font_color="0000FF"):
     # Define styles
@@ -296,6 +297,88 @@ def create_product_table(ws, product_name, product_data, start_col, is_others=Fa
     # return last_col_idx
     return last_col_idx, summary_rows, extra_cols[1] 
 
+
+
+
+
+import openpyxl
+from openpyxl.worksheet.table import Table, TableStyleInfo
+from openpyxl.chart import BarChart, Reference
+from openpyxl.utils import get_column_letter
+
+def add_pivot_chart(xlsx_path, source_df, status_sheet="STATUS"):
+    wb = openpyxl.load_workbook(xlsx_path)
+    ws_data = wb.worksheets[0]  # Landing sheet
+
+    # Automatically grab column names from your dataframe
+    cols = list(source_df.columns)
+    row_field = cols[0]   # e.g., Product / Description
+    data_field = cols[2] if len(cols) > 2 else cols[1] # e.g., Client
+
+    # Scan rows to find where the table headers actually start
+    header_row = 1
+    headers = {}
+    for r in range(1, 10):
+        row_vals = {str(cell.value).strip(): get_column_letter(cell.column) for cell in ws_data[r] if cell.value is not None}
+        if row_field in row_vals:
+            header_row = r
+            headers = row_vals
+            break
+
+    last_row = ws_data.max_row
+    last_col = ws_data.max_column
+    table_ref = f"A{header_row}:{get_column_letter(last_col)}{last_row}"
+
+    # 1) Turn data into an Excel Table (tblDEB)
+    if "tblDEB" not in ws_data.tables:
+        tab = Table(displayName="tblDEB", ref=table_ref)
+        tab.tableStyleInfo = TableStyleInfo(name="TableStyleMedium9", showRowStripes=True)
+        ws_data.add_table(tab)
+
+    # 2) Target STATUS sheet
+    ws = wb[status_sheet] if status_sheet in wb.sheetnames else wb.create_sheet(title=status_sheet)
+
+    # Get unique items from dataframe
+    unique_items = source_df[cols[0]].dropna().unique().tolist()
+
+    # 3) Dynamic Summary Table starting at A6
+    start_row = 6
+    ws[f"A{start_row}"] = row_field
+    ws[f"B{start_row}"] = "Landings"
+
+    for idx, item in enumerate(unique_items, start=start_row + 1):
+        ws[f"A{idx}"] = item
+        ws[f"B{idx}"] = f'=COUNTIFS(tblDEB[{row_field}], A{idx}, tblDEB[{data_field}], "<>")'
+
+    end_row = start_row + len(unique_items)
+    total_row = end_row + 1
+    ws[f"A{total_row}"] = "Total"
+    ws[f"B{total_row}"] = f"=SUM(B{start_row + 1}:B{end_row})"
+
+    # 4) Clustered Column Chart
+    chart = BarChart()
+    chart.type = "col"
+    chart.style = 10
+    chart.grouping = "clustered"
+    chart.title = f"Landings by {row_field}"
+    chart.y_axis.title = "Landings"
+    chart.x_axis.title = row_field
+    chart.legend = None
+    chart.width = 16
+    chart.height = 10
+
+    data_ref = Reference(ws, min_col=2, min_row=start_row, max_row=end_row)
+    cats_ref = Reference(ws, min_col=1, min_row=start_row + 1, max_row=end_row)
+    chart.add_data(data_ref, titles_from_data=True)
+    chart.set_categories(cats_ref)
+
+    ws.add_chart(chart, "G2")
+
+    out_path = xlsx_path.replace(".xlsx", "_pivot.xlsx")
+    wb.save(out_path)
+    return out_path
+
+
 def gen_table_deb(filepath=None):
 
     if not filepath:
@@ -309,6 +392,7 @@ def gen_table_deb(filepath=None):
     source_df = group_sourcefile_by_client(filepath,  bl_aggregated=True)
     
     source_df.columns = source_df.columns.str.strip().str.upper()
+
     st.dataframe(source_df)
 
     list_bl.columns = list_bl.columns.str.strip().str.upper()
@@ -323,7 +407,7 @@ def gen_table_deb(filepath=None):
     #... (rest of the code remains the same)
 
 
-    ship_name_placeholder = f"SHIP NAME:      {file_name_only}"
+    ship_name_placeholder = f"SHIP NAME: {file_name_only}"
 
     list_bl_sheet_name = f"LIST_BL_{file_name_only}"
     ws_bl = wb.create_sheet(title=list_bl_sheet_name)
@@ -494,6 +578,7 @@ def gen_table_deb(filepath=None):
         ws.column_dimensions["B"].width = 22
 
     output_xlsx = f"{PATH_DEBRQ}/{file_name_only}.xlsx"
+    add_pivot_chart(output_xlsx, source_df, status_sheet="STATUS")
     wb.save(output_xlsx)
 
     return output_xlsx
