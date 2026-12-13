@@ -1,5 +1,11 @@
 import streamlit as st
 from showmain import show_main_app 
+import time
+
+
+# 2 hours timeout in seconds
+SESSION_TIMEOUT = 2 * 60 * 60 
+
 # ============================================
 #           LOGIN FUNCTION
 # ============================================
@@ -55,6 +61,7 @@ def show_login_page():
                     # Save login state
                     st.session_state.logged_in = True
                     st.session_state.username = username
+                    st.session_state.login_time = time.time()  
                     st.success("✅ Login successful!")
                     st.rerun()  # Refresh the page
                     
@@ -71,12 +78,33 @@ def main():
         st.session_state.logged_in = False
     if "username" not in st.session_state:
         st.session_state.username = ""
-    # ---- Show login or main app ----
-    if not st.session_state.logged_in:
+    if "login_time" not in st.session_state:
+        st.session_state.login_time = None
+
+    # Check session expiration
+    if st.session_state.logged_in :
+        if st.session_state.login_time:
+            elapsed_time = time.time() - st.session_state.login_time
+            if elapsed_time > SESSION_TIMEOUT:
+                st.session_state.logged_in = False
+                st.session_state.username = ""
+                st.session_state.login_time = None
+                st.warning("⏱️ Session expired. Please log in again.")
+            show_main_app()     # Show your app
+        else:
+            pass    
+    else:
         show_login_page()   # Show login page
         st.stop()           # Don't show anything else
-    else:
-        show_main_app()     # Show your app
+ 
+
+    # # ---- Show login or main app ----
+    # if not st.session_state.logged_in:
+    #     show_login_page()   # Show login page
+    #     st.stop()           # Don't show anything else
+    # else:
+    #     show_main_app()     # Show your app
+
 
 # Run the app
 if __name__ == "__main__":

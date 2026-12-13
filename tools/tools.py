@@ -107,7 +107,7 @@ async def predict_rows(rows, set_msg=print):
                 raise Exception(f"HTTP {response.status_code}: {response.text}")
 
             json_data = response.json()
-            print("RAW PREDICTION RESPONSE:", json_data)
+            # print("RAW PREDICTION RESPONSE:", json_data)
             return json_data.get("predictions", [])
 
     except httpx.TimeoutException:

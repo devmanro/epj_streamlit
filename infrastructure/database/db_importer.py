@@ -1,38 +1,64 @@
 """
 infrastructure/database/db_importer.py
 ────────────────────────────────────────
-Manifest import pipeline — Supabase PostgreSQL backend.
+Manifest import pipeline — local (SQLite / PostgreSQL) or Supabase backend.
 
-All fixes applied:
-  ✅  Per-row SAVEPOINT so one bad row never kills the whole batch
+Features
+  ✅  Per-row SAVEPOINT (`with session.begin_nested()`) so one bad row never
+      kills the whole batch or rolls back earlier good rows
   ✅  NULL-safe duplicate detection via explicit IS NULL / == conditions
   ✅  "-" filler values normalised to NULL before storage
   ✅  Reliable NaT detection with pd.isnull()
   ✅  N+1 query eliminated in list_vessels()
   ✅  Comprehensive null-string set in _safe_str()
+  ✅  No DB work at import time — tables are created lazily, once per target
+      (or explicitly via init_database())
+
+Every public function accepts an optional `target` ("local" | "supabase")
+that is forwarded to get_session(target) / init_db(target).  When omitted,
+the DB_TARGET environment variable is used.
 
 Public API
 ----------
-  import_manifest_to_db(df, vessel_name, escale, imo)  → (inserted, skipped, errors)
-  load_all_manifest_lines()                             → pd.DataFrame
-  load_manifest_for_vessel(vessel_name)                 → pd.DataFrame
-  list_vessels()                                        → list[dict]
-  delete_vessel(vessel_id)                              → None
+  init_database(target=None, force=False)                       → None
+  import_manifest_to_db(df, vessel_name, escale, imo, ...)      → (inserted, skipped, errors)
+  load_all_manifest_lines(target=None)                          → pd.DataFrame
+  load_manifest_for_vessel(vessel_name, target=None)            → pd.DataFrame
+  list_vessels(target=None)                                     → list[dict]
+  delete_vessel(vessel_id, target=None)                         → None
+  update_vessel_name(vessel_id, new_name, target=None)          → bool
+  replace_vessel_lines(df, vessel_id, target=None)              → (inserted, errors)
+  update_changed_manifest_lines(updates, ..., target=None)      → (upd, add, del, errors)
 """
 
 import pandas as pd
 from datetime import datetime, timezone
 from sqlalchemy import func
-# from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from infrastructure.database.session import get_session, init_db
+from infrastructure.database.session import get_session, init_db, resolve_target
 from infrastructure.database.models import Vessel, ManifestLine
 
-# this to be called only one time ,and recalled on purpose later when changes needed ,on the admin side panel 
 
-# Ensure tables exist on first import
+# ─────────────────────────────────────────────────────────────────────────────
+#  Table initialisation (lazy, guarded, per target)
+# ─────────────────────────────────────────────────────────────────────────────
 
-init_db()
+# Targets whose tables have already been created in this process
+_initialised_targets: set[str] = set()
+
+
+def init_database(target: str | None = None, force: bool = False) -> None:
+    """
+    Create tables for *target* if they have not been created yet in this process.
+
+    Call this explicitly from the admin side-panel (force=True to re-run after
+    model changes). Every public function below also calls it lazily, so it
+    is safe to never call it by hand.
+    """
+    key = resolve_target(target)
+    if force or key not in _initialised_targets:
+        init_db(key)
+        _initialised_targets.add(key)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -78,6 +104,8 @@ _DATE_FIELDS = frozenset({
 })
 
 
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  Type-coercion helpers
 # ─────────────────────────────────────────────────────────────────────────────
@@ -120,7 +148,6 @@ def _safe_date(val) -> datetime | None:
     """
     if val is None:
         return None
-    # Handle scalar NaN / NaT
     try:
         if pd.isna(val):
             return None
@@ -162,9 +189,10 @@ def import_manifest_to_db(
     escale: str | None = None,
     imo: str | None = None,
     arrival_date: datetime | None = None,
+    target: str | None = None,
 ) -> tuple[int, int, list[str]]:
     """
-    Import a manifest DataFrame into Supabase PostgreSQL.
+    Import a manifest DataFrame into the selected database.
 
     Parameters
     ----------
@@ -173,6 +201,7 @@ def import_manifest_to_db(
     escale       : escale/stopover reference  (optional)
     imo          : IMO number                 (optional)
     arrival_date : arrival datetime           (optional, defaults to now UTC)
+    target       : "local" | "supabase" | None (None → DB_TARGET env var)
 
     Returns
     -------
@@ -181,6 +210,8 @@ def import_manifest_to_db(
     if not vessel_name or not vessel_name.strip():
         raise ValueError("vessel_name is required and cannot be empty.")
 
+    init_database(target)
+
     inserted, skipped = 0, 0
     errors: list[str] = []
 
@@ -188,11 +219,9 @@ def import_manifest_to_db(
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
-    with get_session() as session:
+    with get_session(target) as session:
 
-        # ── 1. Upsert Vessel record ───────────────────────────────────────
-        # Use PostgreSQL ON CONFLICT DO NOTHING so we get the existing row
-        # without raising a duplicate-key error.
+        # ── 1. Find or create the Vessel record ───────────────────────────
         vessel = (
             session.query(Vessel)
             .filter(
@@ -212,9 +241,8 @@ def import_manifest_to_db(
             session.add(vessel)
             session.flush()     # acquire vessel.id before the row loop
 
-        # ── 2. Per-row import with SAVEPOINT rollback on error ───────────
+        # ── 2. Per-row import, each insert inside its own SAVEPOINT ───────
         for idx, row in df.iterrows():
-            line = None
             try:
                 # ── Build field dict from column map ──────────────────────
                 fields: dict = {}
@@ -255,16 +283,16 @@ def import_manifest_to_db(
                     skipped += 1
                     continue
 
-                # ── SAVEPOINT — one bad row won't kill the batch ──────────
-                session.begin_nested()
-                line = ManifestLine(vessel_id=vessel.id, **fields)
-                session.add(line)
-                session.flush()         # validate constraints NOW
+                # ── SAVEPOINT — released on success, rolled back (and the
+                #    exception re-raised) on failure. Earlier rows are safe.
+                with session.begin_nested():
+                    session.add(ManifestLine(vessel_id=vessel.id, **fields))
+                    session.flush()     # validate constraints NOW
                 inserted += 1
 
             except Exception as exc:
-                # Roll back to the SAVEPOINT only — keep previous good rows
-                session.rollback()
+                # The SAVEPOINT has already been rolled back by the context
+                # manager; do NOT call session.rollback() here.
                 errors.append(f"Row {idx}: {type(exc).__name__}: {exc}")
 
     return inserted, skipped, errors
@@ -274,9 +302,10 @@ def import_manifest_to_db(
 #  READ-BACK HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_all_manifest_lines() -> pd.DataFrame:
+def load_all_manifest_lines(target: str | None = None) -> pd.DataFrame:
     """Return all manifest lines joined with vessel info as a DataFrame."""
-    with get_session() as session:
+    init_database(target)
+    with get_session(target) as session:
         rows = (
             session.query(ManifestLine, Vessel)
             .join(Vessel, ManifestLine.vessel_id == Vessel.id)
@@ -285,9 +314,13 @@ def load_all_manifest_lines() -> pd.DataFrame:
         return _rows_to_df(rows)
 
 
-def load_manifest_for_vessel(vessel_name: str) -> pd.DataFrame:
+def load_manifest_for_vessel(
+    vessel_name: str,
+    target: str | None = None,
+) -> pd.DataFrame:
     """Return all manifest lines for a specific vessel name."""
-    with get_session() as session:
+    init_database(target)
+    with get_session(target) as session:
         rows = (
             session.query(ManifestLine, Vessel)
             .join(Vessel, ManifestLine.vessel_id == Vessel.id)
@@ -298,12 +331,13 @@ def load_manifest_for_vessel(vessel_name: str) -> pd.DataFrame:
         return _rows_to_df(rows)
 
 
-def list_vessels() -> list[dict]:
+def list_vessels(target: str | None = None) -> list[dict]:
     """
     Return summary info for all vessels.
     Uses a single aggregating query — no N+1 problem.
     """
-    with get_session() as session:
+    init_database(target)
+    with get_session(target) as session:
         results = (
             session.query(
                 Vessel,
@@ -327,16 +361,21 @@ def list_vessels() -> list[dict]:
         ]
 
 
-def delete_vessel(vessel_id: int) -> None:
+def delete_vessel(vessel_id: int, target: str | None = None) -> None:
     """Delete a vessel and all its manifest lines (CASCADE enforced by FK)."""
-    with get_session() as session:
+    init_database(target)
+    with get_session(target) as session:
         vessel = session.query(Vessel).filter_by(id=vessel_id).first()
         if vessel:
             session.delete(vessel)
         # commit happens automatically via get_session() context manager
 
 
-def update_vessel_name(vessel_id: int, new_name: str) -> bool:
+def update_vessel_name(
+    vessel_id: int,
+    new_name: str,
+    target: str | None = None,
+) -> bool:
     """
     Rename a vessel record in-place.
 
@@ -347,6 +386,7 @@ def update_vessel_name(vessel_id: int, new_name: str) -> bool:
     ----------
     vessel_id : int   — PK of the Vessel row to update
     new_name  : str   — the replacement name (must be non-empty)
+    target    : "local" | "supabase" | None
 
     Returns
     -------
@@ -355,7 +395,8 @@ def update_vessel_name(vessel_id: int, new_name: str) -> bool:
     new_name = new_name.strip()
     if not new_name:
         return False
-    with get_session() as session:
+    init_database(target)
+    with get_session(target) as session:
         vessel = session.query(Vessel).filter_by(id=vessel_id).first()
         if vessel is None:
             return False
@@ -366,6 +407,7 @@ def update_vessel_name(vessel_id: int, new_name: str) -> bool:
 def replace_vessel_lines(
     df: pd.DataFrame,
     vessel_id: int,
+    target: str | None = None,
 ) -> tuple[int, list[str]]:
     """
     Replace all manifest lines for *vessel_id* with the rows in *df*.
@@ -376,26 +418,21 @@ def replace_vessel_lines(
            import_manifest_to_db().
 
     Used by the Single File Manager "Save Changes" button so that inline
-    edits made in st.data_editor are persisted back to SQLite.
-
-    Parameters
-    ----------
-    df        : DataFrame with the edited manifest rows (standard COLUMNS)
-    vessel_id : integer PK of the target Vessel record
+    edits made in st.data_editor are persisted back to the database.
 
     Returns
     -------
     (inserted, errors)
-        inserted — number of rows written
-        errors   — list of per-row error strings
     """
     inserted = 0
     errors: list[str] = []
 
+    init_database(target)
+
     df = df.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
-    with get_session() as session:
+    with get_session(target) as session:
         # 1. Verify the vessel exists
         vessel = session.query(Vessel).filter_by(id=vessel_id).first()
         if vessel is None:
@@ -414,10 +451,9 @@ def replace_vessel_lines(
                     if excel_col not in df.columns:
                         continue
                     val = row[excel_col]
-                    if orm_field in ("manifested_qty", "manifested_tonnage",
-                                     "reste_tp", "surface"):
+                    if orm_field in _FLOAT_FIELDS:
                         fields[orm_field] = _safe_float(val)
-                    elif orm_field in ("manifested_date", "date_enlevement"):
+                    elif orm_field in _DATE_FIELDS:
                         fields[orm_field] = _safe_date(val)
                     else:
                         fields[orm_field] = _safe_str(val)
@@ -426,8 +462,7 @@ def replace_vessel_lines(
                 if not fields.get("bl_code"):
                     fields["bl_code"] = f"_ROW_{idx}"
 
-                line = ManifestLine(vessel_id=vessel.id, **fields)
-                session.add(line)
+                session.add(ManifestLine(vessel_id=vessel.id, **fields))
                 inserted += 1
 
             except Exception as exc:
@@ -499,17 +534,19 @@ def _rows_to_df(rows: list) -> pd.DataFrame:
 
 def update_changed_manifest_lines(
     updates: list[dict],
-    additions: list[dict] = None,
-    deletions: list[int] = None,
+    additions: list[dict] | None = None,
+    deletions: list[int] | None = None,
+    target: str | None = None,
 ) -> tuple[int, int, int, list[str]]:
     """
-    Update only the changed, added, or deleted manifest lines in SQLite.
+    Update only the changed, added, or deleted manifest lines.
 
     Parameters
     ----------
     updates   : list of {"_db_id": int, "changes": {col_name: new_val}}
     additions : list of dicts with column names/values for new rows
     deletions : list of integer ManifestLine primary keys to delete
+    target    : "local" | "supabase" | None
 
     Returns
     -------
@@ -520,7 +557,12 @@ def update_changed_manifest_lines(
     deleted_count = 0
     errors: list[str] = []
 
-    with get_session() as session:
+    init_database(target)
+
+    _float_cols = ("manifested_qty", "manifested_tonnage", "reste_tp",
+                   "surface", "landed_qty", "received_qty")
+
+    with get_session(target) as session:
         # 1. Process updates
         for item in (updates or []):
             line_id = item.get("_db_id")
@@ -554,9 +596,9 @@ def update_changed_manifest_lines(
                         line_updated = True
                     elif col_clean in _COL_MAP:
                         orm_field = _COL_MAP[col_clean]
-                        if orm_field in ("manifested_qty", "manifested_tonnage", "reste_tp", "surface", "landed_qty", "received_qty"):
+                        if orm_field in _float_cols:
                             setattr(line, orm_field, _safe_float(new_val))
-                        elif orm_field in ("manifested_date", "date_enlevement"):
+                        elif orm_field in _DATE_FIELDS:
                             setattr(line, orm_field, _safe_date(new_val))
                         else:
                             setattr(line, orm_field, _safe_str(new_val))
@@ -592,9 +634,9 @@ def update_changed_manifest_lines(
                     if excel_col not in row:
                         continue
                     val = row[excel_col]
-                    if orm_field in ("manifested_qty", "manifested_tonnage", "reste_tp", "surface"):
+                    if orm_field in _FLOAT_FIELDS:
                         fields[orm_field] = _safe_float(val)
-                    elif orm_field in ("manifested_date", "date_enlevement"):
+                    elif orm_field in _DATE_FIELDS:
                         fields[orm_field] = _safe_date(val)
                     else:
                         fields[orm_field] = _safe_str(val)
@@ -602,11 +644,9 @@ def update_changed_manifest_lines(
                 if not fields.get("bl_code"):
                     fields["bl_code"] = f"_ADD_{datetime.now(timezone.utc).timestamp()}"
 
-                line = ManifestLine(vessel_id=vessel.id, **fields)
-                session.add(line)
+                session.add(ManifestLine(vessel_id=vessel.id, **fields))
                 added_count += 1
             except Exception as exc:
                 errors.append(f"Addition error for row: {exc}")
 
     return updated_count, added_count, deleted_count, errors
-

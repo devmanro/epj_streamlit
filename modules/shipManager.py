@@ -23,6 +23,7 @@ Session-state keys (all prefixed sfm_ to avoid collisions):
 import os
 import streamlit as st
 import pandas as pd
+from st_aggrid import AgGrid, GridOptionsBuilder, GridUpdateMode, DataReturnMode
 
 from tools.tools import (
     align_data,
@@ -102,16 +103,21 @@ def _df_to_temp_excel(df: pd.DataFrame, stem: str = "sfm_export") -> str:
     """Write df to a temporary Excel file inside UPLOAD_DIR and return the path."""
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     tmp_path = os.path.join(UPLOAD_DIR, f"{stem}.xlsx")
-    
+
     # Strip timezone info from any datetime columns to satisfy Excel/openpyxl
     df_export = df.copy()
     for col in df_export.columns:
         if pd.api.types.is_datetime64_any_dtype(df_export[col]):
             df_export[col] = df_export[col].apply(
-                lambda x: x.tz_localize(None) if hasattr(x, "tz_localize") and x is not None and getattr(x, "tzinfo", None) is not None
-                else (x.replace(tzinfo=None) if hasattr(x, "replace") and getattr(x, "tzinfo", None) is not None else x)
+                lambda x: x.tz_localize(None)
+                if hasattr(x, "tz_localize") and x is not None and getattr(x, "tzinfo", None) is not None
+                else (
+                    x.replace(tzinfo=None)
+                    if hasattr(x, "replace") and getattr(x, "tzinfo", None) is not None
+                    else x
+                )
             )
-            
+
     df_export.to_excel(tmp_path, index=False)
     return tmp_path
 
@@ -140,7 +146,6 @@ def _render_import_panel():
     Collapsible expander that mirrors _render_sqlite_manager() from
     landingManager.py but stores the result under sfm_ session-state keys.
     """
-        
     uploaded = st.file_uploader(
         "Choose manifest (.xlsx / .csv / .json)",
         type=["xlsx", "csv", "json"],
@@ -155,7 +160,7 @@ def _render_import_panel():
 
         if filename.endswith(".json"):
             excel_name = filename.replace(".json", ".xlsx")
-            save_path  = os.path.join(UPLOAD_DIR, excel_name)
+            save_path = os.path.join(UPLOAD_DIR, excel_name)
             try:
                 gen_excel(uploaded, save_path, st_upload=True)
                 st.success(f"JSON converted: {excel_name}")
@@ -174,15 +179,15 @@ def _render_import_panel():
                 st.error(f"Could not save file: {exc}")
                 return
 
-        st.session_state.trigger_mapping     = True
+        st.session_state.trigger_mapping = True
         st.session_state.sfm_trigger_mapping = True
-        st.session_state.sfm_uploader_key   += 1
+        st.session_state.sfm_uploader_key += 1
 
     # ── Column-mapping dialog ─────────────────────────────────────────────
     inserted_file = st.session_state.sfm_inserted_file
 
     if st.session_state.get("final_mapping") or st.session_state.get("sfm_final_mapping"):
-        st.session_state.trigger_mapping     = False
+        st.session_state.trigger_mapping = False
         st.session_state.sfm_trigger_mapping = False
 
     trigger = st.session_state.get("sfm_trigger_mapping", False) and st.session_state.get("trigger_mapping", False)
@@ -204,14 +209,14 @@ def _render_import_panel():
 
     # ── align_data + clean + import to SQLite ─────────────────────────────
     if inserted_file and not trigger:
-        st.session_state.trigger_mapping     = False
+        st.session_state.trigger_mapping = False
         st.session_state.sfm_trigger_mapping = False
 
         # Accept mapping from either sfm_ key or the shared key that
         # show_mapping_dialog writes into.
         final_mp = (
-            st.session_state.get("sfm_final_mapping") or
-            st.session_state.get("final_mapping", {})
+            st.session_state.get("sfm_final_mapping")
+            or st.session_state.get("final_mapping", {})
         )
 
         file_path = os.path.join(UPLOAD_DIR, inserted_file)
@@ -227,13 +232,11 @@ def _render_import_panel():
                 st.error(f"Cannot read file: {exc}")
                 _sfm_clear_upload()
                 return
-     
+
         with st.spinner("Aligning columns and running cargo-type prediction..."):
             try:
                 output_df, success = align_data(df_raw, final_mp)
-                molded_df =process_bl_data(output_df)
-                
-                print("df_raw processing data sucesss:>",success)
+                molded_df = process_bl_data(output_df)
             except Exception as exc:
                 st.error(f"align_data() failed: {exc}")
                 _sfm_clear_upload()
@@ -244,13 +247,9 @@ def _render_import_panel():
                 "Column alignment skipped (too few mapped columns). "
                 "Importing as-is."
             )
-            
             molded_df = df_raw
 
-        
-        print("df_raw processing data")
         with st.spinner("Reindexing to standard schema..."):
-           
             df_out = molded_df.reindex(columns=COLUMNS).fillna("-")
             mapped_target_cols = set(final_mp.values()) if final_mp else set()
             unmapped_cols = [
@@ -267,9 +266,9 @@ def _render_import_panel():
             st.dataframe(df_clean.head(20), use_container_width=True, hide_index=True)
 
         # ── Resolve vessel metadata ───────────────────────────────────────
-        vname  = st.session_state.get("sfm_vessel_name", "").strip() if "sfm_vessel_name" in st.session_state else ""
-        escale = st.session_state.get("sfm_escale",      "").strip() if "sfm_escale" in st.session_state else ""
-        imo    = st.session_state.get("sfm_imo",         "").strip() if "sfm_imo" in st.session_state else ""
+        vname = st.session_state.get("sfm_vessel_name", "").strip() if "sfm_vessel_name" in st.session_state else ""
+        escale = st.session_state.get("sfm_escale", "").strip() if "sfm_escale" in st.session_state else ""
+        imo = st.session_state.get("sfm_imo", "").strip() if "sfm_imo" in st.session_state else ""
 
         def _first_valid(col_name):
             if col_name in df_clean.columns:
@@ -282,9 +281,12 @@ def _render_import_panel():
                     return str(valid.iloc[0]).strip()
             return ""
 
-        if not vname:  vname  = _first_valid("NAVIRE")
-        if not escale: escale = _first_valid("ESCALE")
-        if not imo:    imo    = _first_valid("IMO_NAVIRE")
+        if not vname:
+            vname = _first_valid("NAVIRE")
+        if not escale:
+            escale = _first_valid("ESCALE")
+        if not imo:
+            imo = _first_valid("IMO_NAVIRE")
 
         # ── UNKNOWN fallback ──────────────────────────────────────────────
         if not vname:
@@ -309,9 +311,9 @@ def _render_import_panel():
                 return
 
         m1, m2, m3 = st.columns(3)
-        m1.metric("Rows Inserted",      inserted)
+        m1.metric("Rows Inserted", inserted)
         m2.metric("Duplicates Skipped", skipped)
-        m3.metric("Row Errors",         len(row_errors))
+        m3.metric("Row Errors", len(row_errors))
 
         if inserted > 0:
             st.success(f"{inserted} rows saved for vessel {vname} to SQLite!")
@@ -330,10 +332,10 @@ def _render_import_panel():
             except OSError:
                 pass
 
-        st.session_state.sfm_inserted_file   = None
-        st.session_state.sfm_final_mapping   = {}
+        st.session_state.sfm_inserted_file = None
+        st.session_state.sfm_final_mapping = {}
         st.session_state.sfm_trigger_mapping = False
-        st.session_state.trigger_mapping     = False
+        st.session_state.trigger_mapping = False
         st.session_state.pop("final_mapping", None)
         st.rerun()
 
@@ -417,76 +419,163 @@ def _render_sfm_main(clear_downloads_func):
         return
 
     display_cols = [c for c in df_lines.columns if c != "_db_id"]
+    display_df = df_lines[display_cols].copy().reset_index(drop=True)
+
+    bl_count = df_lines["B/L"].replace("-", pd.NA).dropna().nunique() if "B/L" in df_lines.columns else 0
+    total_qty = pd.to_numeric(df_lines.get("QUANTITE"), errors="coerce").sum()
+    total_tonnage = pd.to_numeric(df_lines.get("TONAGE"), errors="coerce").sum()
+    total_surface = pd.to_numeric(df_lines.get("SURFACE"), errors="coerce").sum()
+
     st.caption(
-        f"{len(df_lines)} manifest lines — {selected_vessel_name} | "
+        f"{selected_vessel_name} | "
+        f"B/Ls: {bl_count:,} => Where {len(df_lines)} manifest lines |"
+        f"Total Qty: {total_qty:,.0f}  ITEM| "
+        f"Total Tonnage: {total_tonnage:,.2f} MT| "
+        f"Total Surface: {total_surface:,.2f} Msquare| "
         f"Escale: {selected_vessel.get('escale') or '—'} | "
-        f"IMO: {selected_vessel.get('imo') or '—'}"
+        f"MRN: {selected_vessel.get('imo') or '—'}"
+        
+        
     )
 
-    # ── Filter popover ─────────────────────────────────────────────────────
-    with st.popover("🔍 Filter Table Options", use_container_width=True):
-        filtered_df = df_lines[display_cols].copy()
-        filter_cols_layout = st.columns(3)
-        for i, column in enumerate(display_cols):
-            unique_vals = df_lines[column].dropna().unique().tolist()
-            if not unique_vals:
-                continue
-            with filter_cols_layout[i % 3]:
-                sel = st.multiselect(
-                    f"Filter {column}",
-                    options=unique_vals,
-                    default=[],
-                    key=f"sfm_filter_{column}",
-                )
-            if sel:
-                filtered_df = filtered_df[filtered_df[column].isin(sel)]
+    # st.caption(
+    #     f"{len(df_lines)} manifest lines — {selected_vessel_name} | "
+    #     f"Escale: {selected_vessel.get('escale') or '—'} | "
+    #     f"IMO: {selected_vessel.get('imo') or '—'}"
+    # )
 
-    filtered_df = filtered_df.reset_index(drop=True)
 
-    # ── ② DATA TABLE VIEWER ───────────────────────────────────────────────
-    try:
-        edited_df = st.data_editor(
-            filtered_df,
-            num_rows="dynamic",
-            key="sfm_data_editor",
-            width="stretch",
-            hide_index=True,
-            column_config={
-                "_db_id":          None,  # Hide internal primary key column
-                "NAVIRE":          st.column_config.TextColumn("🚢 Navire", width="small"),
-                "ESCALE":          st.column_config.TextColumn("Escale", width="small"),
-                "IMO_NAVIRE":      st.column_config.TextColumn("IMO Navire", width="small"),
-                "ARRIVAL_DATE":    st.column_config.DateColumn("Arrival Date", format="DD/MM/YYYY", width="small"),
-                "B/L":             st.column_config.TextColumn("📄 B/L", width="medium"),
-                "ARTICLE":         st.column_config.NumberColumn("Article", step=1, width="small"),
-                "CLIENT":          st.column_config.TextColumn("👤 Client", width="medium"),
-                "DESIGNATION":     st.column_config.TextColumn("📦 Désignation", width="large"),
-                "PRODUIT":         st.column_config.TextColumn("Produit", width="small"),
-                "MODELE":          st.column_config.TextColumn("Modèle", width="small"),
-                "TYPE":            st.column_config.TextColumn("Type", width="small"),
-                "CARGO_TYPE":      st.column_config.SelectboxColumn(
-                    "Cargo Type",
-                    options=["VEHICULE", "ENGIN", "CAMION", "CONTENEUR", "MARCHANDISE DIVERSE", "AUTRE"],
-                    width="medium",
-                ),
-                "CHASSIS/SERIAL":  st.column_config.TextColumn("🔧 Chassis/Serial", width="medium"),
-                "QUANTITE":        st.column_config.NumberColumn("🔢 Quantité", step=1, format="%d", width="small"),
-                "TONAGE":          st.column_config.NumberColumn("⚖️ Tonnage", format="%.3f", width="small"),
-                "RESTE T/P":       st.column_config.NumberColumn("Reste T/P", step=1, format="%d", width="small"),
-                "SURFACE":         st.column_config.NumberColumn("Surface", format="%.3f", width="small"),
-                "SITUATION":       st.column_config.TextColumn("Situation", width="medium"),
-                "OBSERVATION":     st.column_config.TextColumn("Observation", width="large"),
-                "POSITION":        st.column_config.TextColumn("Position", width="medium"),
-                "TRANSIT":         st.column_config.TextColumn("Transit", width="small"),
-                "CLES":            st.column_config.NumberColumn("🔑 Nbr Clé", step=1, format="%d", width="small"),
-                "DATE":            st.column_config.DateColumn("📅 Date", format="DD/MM/YYYY", width="small"),
-                "DATE ENLEV":      st.column_config.DateColumn("📅 Date Enlev.", format="DD/MM/YYYY", width="small"),
-                "landed_qty":      st.column_config.NumberColumn("Landed Qty", step=1, format="%d", width="small"),
-                "received_qty":    st.column_config.NumberColumn("Received Qty", step=1, format="%d", width="small"),
-            },
+    # this should be changed later 
+    # ── Layout Controls ───────────────────────────────────────────────────
+    col_layout1, col_layout2 = st.columns([2, 1])
+    with col_layout1:
+        layout_mode = st.radio(
+            "Table View Mode",
+            [ "Full Height","Normal (600px)", "Compact (400px)"],
+            horizontal=True,
+            key="sfm_layout_mode",
         )
+    with col_layout2:
+        page_size = st.selectbox(
+            "Rows per page",
+            [25, 50, 100, 200, 500],
+            index=1,
+            key="sfm_page_size",
+        )
+
+    # ── ② DATA TABLE VIEWER (AG GRID) ─────────────────────────────────────
+    gb = GridOptionsBuilder.from_dataframe(display_df)
+
+    gb.configure_default_column(
+        editable=True,
+        filter=True,
+        sortable=True,
+        resizable=True,
+        minWidth=100,
+        wrapHeaderText=True,
+        autoHeaderHeight=True,
+        flex=1,
+    )
+
+    # Column-specific configurations & filter types
+    gb.configure_column("_db_id", hide=True)
+    gb.configure_column("NAVIRE", headerName="🚢 Navire", width=150, flex=1)
+    gb.configure_column("ESCALE", headerName="Escale", width=100, flex=1)
+    gb.configure_column("IMO_NAVIRE", headerName="IMO Navire", width=120, flex=1)
+    gb.configure_column(
+        "ARRIVAL_DATE",
+        headerName="Arrival Date",
+        width=130,
+        type=["dateColumnFilter", "customDateTimeFormat"],
+        custom_format_string="DD/MM/YYYY",
+        flex=1,
+    )
+    gb.configure_column("B/L", headerName="📄 B/L", width=180, flex=1)
+    gb.configure_column("ARTICLE", headerName="Article", width=80, type=["numericColumn", "numberColumnFilter"], flex=1)
+    gb.configure_column("CLIENT", headerName="👤 Client", width=180, flex=1)
+    gb.configure_column("DESIGNATION", headerName="📦 Désignation", width=250, flex=2)
+    gb.configure_column("PRODUIT", headerName="Produit", width=120, flex=1)
+    gb.configure_column("MODELE", headerName="Modèle", width=120, flex=1)
+    gb.configure_column("TYPE", headerName="Type", width=100, flex=1)
+    gb.configure_column(
+        "CARGO_TYPE",
+        headerName="Cargo Type",
+        width=150,
+        cellEditor="agSelectCellEditor",
+        cellEditorParams={"values": ["VEHICULE", "ENGIN", "CAMION", "CONTENEUR", "MARCHANDISE DIVERSE", "AUTRE"]},
+        flex=1,
+    )
+    gb.configure_column("CHASSIS/SERIAL", headerName="🔧 Chassis/Serial", width=180, flex=1)
+    gb.configure_column("QUANTITE", headerName="🔢 Quantité", width=100, type=["numericColumn", "numberColumnFilter"], flex=1)
+    gb.configure_column("TONAGE", headerName="⚖️ Tonnage", width=100, type=["numericColumn", "numberColumnFilter"], flex=1)
+    gb.configure_column("RESTE T/P", headerName="Reste T/P", width=100, type=["numericColumn", "numberColumnFilter"], flex=1)
+    gb.configure_column("SURFACE", headerName="Surface", width=100, type=["numericColumn", "numberColumnFilter"], flex=1)
+    gb.configure_column("SITUATION", headerName="Situation", width=150, flex=1)
+    gb.configure_column("OBSERVATION", headerName="Observation", width=250, flex=2)
+    gb.configure_column("POSITION", headerName="Position", width=150, flex=1)
+    gb.configure_column("TRANSIT", headerName="Transit", width=100, flex=1)
+    gb.configure_column("CLES", headerName="🔑 Nbr Clé", width=100, type=["numericColumn", "numberColumnFilter"], flex=1)
+    gb.configure_column(
+        "DATE",
+        headerName="📅 Date",
+        width=130,
+        type=["dateColumnFilter", "customDateTimeFormat"],
+        custom_format_string="DD/MM/YYYY",
+        flex=1,
+    )
+    gb.configure_column(
+        "DATE ENLEV",
+        headerName="📅 Date Enlev.",
+        width=130,
+        type=["dateColumnFilter", "customDateTimeFormat"],
+        custom_format_string="DD/MM/YYYY",
+        flex=1,
+    )
+    gb.configure_column("landed_qty", headerName="Landed Qty", width=100, type=["numericColumn", "numberColumnFilter"], flex=1)
+    gb.configure_column("received_qty", headerName="Received Qty", width=120, type=["numericColumn", "numberColumnFilter"], flex=1)
+
+    # Layout sizing
+    if layout_mode == "Full Height":
+        dom_layout = "autoHeight"
+        grid_height = None
+    elif layout_mode == "Compact (400px)":
+        dom_layout = "normal"
+        grid_height = 400
+    else:
+        dom_layout = "normal"
+        grid_height = 600
+
+    gb.configure_grid_options(
+        animateRows=True,
+        enableRangeSelection=False,
+        suppressRowClickSelection=True,
+        pagination=True,
+        paginationPageSize=page_size,
+        domLayout=dom_layout,
+        enterMovesDownAfterEdit=True,
+        enterMovesDown=True,
+        singleClickEdit=True,
+    )
+
+    grid_options = gb.build()
+
+    try:
+        grid_response = AgGrid(
+            display_df,
+            gridOptions=grid_options,
+            update_mode=GridUpdateMode.MODEL_CHANGED,
+            data_return_mode=DataReturnMode.FILTERED_AND_SORTED,
+            fit_columns_on_grid_load=True,
+            height=grid_height,
+            width="100%",
+            reload_data=False,
+            key=f"sfm_aggrid_{selected_vessel_name}",
+            allow_unsafe_jscode=True,
+            theme="streamlit",
+        )
+        edited_df = pd.DataFrame(grid_response["data"])
     except Exception as exc:
-        st.error(f"Data editor error: {exc}")
+        st.error(f"AG Grid error: {exc}")
         edited_df = None
 
     # ── ③ ACTION BUTTONS ─────────────────────────────────────────────────
@@ -517,9 +606,9 @@ def _render_sfm_main(clear_downloads_func):
                 stem = selected_vessel_name.replace(" ", "_")
                 generated_path = _run_generator(gen_table_deb, edited_df, stem)
                 st.session_state.active_download = {
-                    "path":  generated_path,
+                    "path": generated_path,
                     "label": "📥 Download Débarquement (Excel)",
-                    "mime":  (
+                    "mime": (
                         "application/vnd.openxmlformats-officedocument"
                         ".spreadsheetml.sheet"
                     ),
@@ -541,9 +630,9 @@ def _render_sfm_main(clear_downloads_func):
                     stem,
                 )
                 st.session_state.active_download = {
-                    "path":  generated_path,
+                    "path": generated_path,
                     "label": "📥 Download Bordereau (Word)",
-                    "mime":  (
+                    "mime": (
                         "application/vnd.openxmlformats-officedocument"
                         ".wordprocessingml.document"
                     ),
@@ -561,9 +650,9 @@ def _render_sfm_main(clear_downloads_func):
                     generate_daily_pv, edited_df, stem
                 )
                 st.session_state.active_download = {
-                    "path":  generated_path,
+                    "path": generated_path,
                     "label": f"📥 Download Daily PVs — {selected_vessel_name}",
-                    "mime":  (
+                    "mime": (
                         "application/vnd.openxmlformats-officedocument"
                         ".wordprocessingml.document"
                     ),

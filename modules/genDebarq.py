@@ -17,7 +17,16 @@ from assets.constants.constants import (
     COL_MODELE, COL_CHASSIS_SERIAL, COL_PRODUIT,
     COL_DESIGNATION,
 )
+
+import openpyxl
+from openpyxl.worksheet.table import Table, TableStyleInfo
+from openpyxl.chart import BarChart, Reference
+from openpyxl.utils import get_column_letter
+
 from tools.tools import group_sourcefile_by_client,apply_summary_conditional_formatting,get_manual_color
+
+if not os.path.exists(PATH_DEBRQ):
+    os.makedirs(PATH_DEBRQ)
 
 
 # to DEFINE THE TITLE OF SHIP
@@ -36,7 +45,6 @@ def style_header_cell(ws, text, cell_range="C1:J1", bg_color="D3D3D3", font_colo
     ws[top_left_cell].fill = fill
     ws[top_left_cell].font = font
     ws[top_left_cell].alignment = align
-
 
 
 def create_product_table(ws, product_name, product_data, start_col, is_others=False):
@@ -297,14 +305,6 @@ def create_product_table(ws, product_name, product_data, start_col, is_others=Fa
     # return last_col_idx
     return last_col_idx, summary_rows, extra_cols[1] 
 
-
-
-
-
-import openpyxl
-from openpyxl.worksheet.table import Table, TableStyleInfo
-from openpyxl.chart import BarChart, Reference
-from openpyxl.utils import get_column_letter
 
 def add_pivot_chart(xlsx_path, source_df, status_sheet="STATUS"):
     wb = openpyxl.load_workbook(xlsx_path)
@@ -578,7 +578,7 @@ def gen_table_deb(filepath=None):
         ws.column_dimensions["B"].width = 22
 
     output_xlsx = f"{PATH_DEBRQ}/{file_name_only}.xlsx"
-    add_pivot_chart(output_xlsx, source_df, status_sheet="STATUS")
     wb.save(output_xlsx)
+    add_pivot_chart(output_xlsx, source_df, status_sheet="STATUS")
 
     return output_xlsx

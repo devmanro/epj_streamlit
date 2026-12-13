@@ -1,7 +1,14 @@
 """
 infrastructure/database/models.py
 ────────────────────────────────────
-ORM models for the Supabase PostgreSQL database.
+ORM models — portable across SQLite (local) and PostgreSQL (local / Supabase).
+
+Only cross-compatible SQLAlchemy types are used (String, Text, Integer,
+Float, Boolean, DateTime). Avoid JSONB / ARRAY / UUID and other
+PostgreSQL-only types.
+
+Primary / foreign keys are Integer (not BigInteger) because SQLite only
+auto-increments a column declared as exactly INTEGER PRIMARY KEY.
 
 Tables
 ------
@@ -12,7 +19,7 @@ Tables
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    BigInteger, Boolean, Column, DateTime,
+    Boolean, Column, DateTime,
     Float, ForeignKey, Index, Integer,
     String, Text, UniqueConstraint,
 )
@@ -28,7 +35,7 @@ from infrastructure.database.session import Base
 class Vessel(Base):
     __tablename__ = "vessels"
 
-    id           = Column(BigInteger, primary_key=True, autoincrement=True)
+    id           = Column(Integer, primary_key=True, autoincrement=True)
     name         = Column(String(255),  nullable=False, index=True)
     escale       = Column(String(100),  nullable=True)
     imo          = Column(String(20),   nullable=True)
@@ -60,9 +67,9 @@ class Vessel(Base):
 class ManifestLine(Base):
     __tablename__ = "manifest_lines"
 
-    id         = Column(BigInteger, primary_key=True, autoincrement=True)
+    id         = Column(Integer, primary_key=True, autoincrement=True)
     vessel_id  = Column(
-        BigInteger,
+        Integer,
         ForeignKey("vessels.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
