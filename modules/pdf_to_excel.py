@@ -628,3 +628,144 @@ def main():
     return 0
 
 
+def extract_pdf_manifest_to_excel(
+    pdf_source,
+    output_path,
+    escale=MISSING,
+    manifest_date=MISSING,
+    imo="",
+    cargo_type="diver",
+):
+    """
+    Converts a searchable manifest PDF (file path or UploadedFile stream)
+    into the application's standard Excel format.
+    """
+    imo_number = (imo or "").strip() or MISSING
+    manifest_date_fmt = format_manifest_date(manifest_date)
+    escale_val = (escale or "").strip() or MISSING
+    cargo_type_val = (cargo_type or "").strip() or MISSING
+
+    # Support both file paths and Streamlit UploadedFile objects
+    if hasattr(pdf_source, "read"):
+        pdf_source.seek(0)
+        doc = fitz.open(stream=pdf_source.read(), filetype="pdf")
+    else:
+        doc = fitz.open(str(pdf_source))
+
+    with doc as pdf:
+        if pdf.page_count == 0:
+            raise RuntimeError("The PDF contains no pages.")
+
+        page_texts = [page.get_text("text") for page in pdf]
+        all_text = "\n".join(page_texts)
+        ship_name, voyage = extract_ship_and_voyage(page_texts[0])
+
+        if imo_number == MISSING:
+            imo_number = extract_imo(all_text) or MISSING
+
+        rows = []
+        total_words = 0
+
+        for page in pdf:
+            words = page.get_text("words")
+            total_words += len(words)
+            if not words:
+                continue
+
+            entries = find_bl_entries(words, page.rect)
+            subtotal_y = find_subtotal_y(words)
+
+            for index, entry in enumerate(entries):
+                y_top = max(page.rect.y0, entry["y"] - 2.0)
+                if index + 1 < len(entries):
+                    y_bottom = entries[index + 1]["y"] - 2.0
+                elif subtotal_y is not None:
+                    y_bottom = subtotal_y - 1.0
+                else:
+                    y_bottom = page.rect.y1
+
+                y_bottom = min(y_bottom, page.rect.y1)
+                if y_bottom <= y_top:
+                    continue
+
+                def cell(column_index):
+                    return get_cell_text(
+                        words, page.rect, column_index, y_top, y_bottom
+                    )
+
+                marks = cell(1)
+                quantity_raw = cell(2)
+                package_kind = normalize_package_kind(cell(3))
+                description = cell(4)
+                gross_raw = cell(5)
+                measurement_raw = cell(6)
+                party_raw = cell(7)
+                remarks = cell(8)
+
+                quantity = parse_integer_cell(quantity_raw)
+                gross_kg = parse_integer_cell(gross_raw)
+                measurement = parse_local_number(measurement_raw)
+
+                tonnage = (
+                    round(gross_kg / 1000, 3)
+                    if gross_kg is not None
+                    else MISSING
+                )
+
+                parties = split_parties(party_raw)
+                vins = extract_vins(description)
+                models = extract_models(description)
+
+                observation = build_observation(
+                    party_raw=party_raw,
+                    remarks=remarks,
+                    measurement_raw=measurement_raw,
+                    voyage=voyage,
+                    gross_raw=gross_raw if gross_kg is None else None,
+                )
+
+                rows.append({
+                    COL_ESCALE: escale_val,
+                    COL_NAVIRE: ship_name or MISSING,
+                    COL_DATE: manifest_date_fmt,
+                    COL_BL: entry["bl_no"],
+                    COL_ARTICLE: marks or MISSING,
+                    COL_DESIGNATION: description or MISSING,
+                    COL_QUANTITE: (
+                        quantity if quantity is not None
+                        else quantity_raw or MISSING
+                    ),
+                    COL_TONAGE: tonnage,
+                    COL_CLIENT: select_client(parties),
+                    COL_TYPE: package_kind or MISSING,
+                    COL_CHASSIS_SERIAL: "\n".join(vins) if vins else MISSING,
+                    COL_MODELE: "\n".join(models) if models else MISSING,
+                    COL_PRODUIT: "",
+                    COL_RESTE_TP: MISSING,
+                    COL_SITUATION: MISSING,
+                    COL_OBSERVATION: observation or MISSING,
+                    COL_POSITION: MISSING,
+                    COL_TRANSIT: MISSING,
+                    COL_CLES: MISSING,
+                    COL_SURFACE: (
+                        measurement if measurement is not None
+                        else measurement_raw or MISSING
+                    ),
+                    COL_DRB_TYPE: MISSING,
+                    COL_DATE_ENLEV: MISSING,
+                    COL_CARGO_TYPE: cargo_type_val,
+                    COL_IMO_NAVIRE: imo_number,
+                })
+
+    if total_words == 0:
+        raise RuntimeError(
+            "No selectable text was found. OCR scanned PDFs before uploading."
+        )
+    if not rows:
+        raise RuntimeError(
+            "No B/L rows were detected. Adjust X_BOUNDS if the layout differs."
+        )
+
+    save_excel(rows, Path(output_path))
+    return str(output_path)
+
