@@ -42,6 +42,7 @@ from infrastructure.database.db_importer import (
     replace_vessel_lines,
 )
 from modules.json_to_excel import extract_to_excel_flattened as gen_excel
+from modules.pdf_to_excel import extract_pdf_manifest_to_excel as gen_pdf_excel
 # from modules.Bl_tracking import render_tracking_ui
 
 # downstream generators
@@ -146,9 +147,21 @@ def _render_import_panel():
     Collapsible expander that mirrors _render_sqlite_manager() from
     landingManager.py but stores the result under sfm_ session-state keys.
     """
+    # Optional metadata overrides for PDF manifests (Escale & Date are not in the PDF)
+    with st.expander("⚙️ PDF Import Options (Optional)", expanded=False):
+        opt_c1, opt_c2, opt_c3, opt_c4 = st.columns(4)
+        pdf_escale = opt_c1.text_input("Escale", value="-", key="sfm_pdf_escale")
+        pdf_date = opt_c2.text_input("Date (YYYY-MM-DD)", value="-", key="sfm_pdf_date")
+        pdf_imo = opt_c3.text_input("IMO Override", value="", key="sfm_pdf_imo")
+        pdf_cargo_type = opt_c4.selectbox(
+            "Cargo Type",
+            ["diver", "roro"],
+            key="sfm_pdf_cargo",
+        )
+
     uploaded = st.file_uploader(
-        "Choose manifest (.xlsx / .csv / .json)",
-        type=["xlsx", "csv", "json"],
+        "Choose manifest (.xlsx / .csv / .json / .pdf)",
+        type=["xlsx", "csv", "json", "pdf"],
         key=f"sfm_uploader_{st.session_state.sfm_uploader_key}",
         on_change=_sfm_clear_upload,
     )
@@ -156,10 +169,11 @@ def _render_import_panel():
     # ── Save file to disk & trigger mapping dialog ────────────────────────
     if uploaded and not st.session_state.sfm_final_mapping and not st.session_state.get("final_mapping"):
         filename = uploaded.name
+        lower_name = filename.lower()
         os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-        if filename.endswith(".json"):
-            excel_name = filename.replace(".json", ".xlsx")
+        if lower_name.endswith(".json"):
+            excel_name = os.path.splitext(filename)[0] + ".xlsx"
             save_path = os.path.join(UPLOAD_DIR, excel_name)
             try:
                 gen_excel(uploaded, save_path, st_upload=True)
@@ -168,6 +182,25 @@ def _render_import_panel():
             except Exception as exc:
                 st.error(f"JSON conversion failed: {exc}")
                 return
+
+        elif lower_name.endswith(".pdf"):
+            excel_name = os.path.splitext(filename)[0] + ".xlsx"
+            save_path = os.path.join(UPLOAD_DIR, excel_name)
+            try:
+                gen_pdf_excel(
+                    uploaded,
+                    save_path,
+                    escale=pdf_escale,
+                    manifest_date=pdf_date,
+                    imo=pdf_imo,
+                    cargo_type=pdf_cargo_type,
+                )
+                st.success(f"PDF manifest extracted: {excel_name}")
+                st.session_state.sfm_inserted_file = excel_name
+            except Exception as exc:
+                st.error(f"PDF extraction failed: {exc}")
+                return
+
         else:
             save_path = os.path.join(UPLOAD_DIR, filename)
             try:
@@ -190,14 +223,17 @@ def _render_import_panel():
         st.session_state.trigger_mapping = False
         st.session_state.sfm_trigger_mapping = False
 
-    trigger = st.session_state.get("sfm_trigger_mapping", False) and st.session_state.get("trigger_mapping", False)
+    trigger = (
+        st.session_state.get("sfm_trigger_mapping", False)
+        and st.session_state.get("trigger_mapping", False)
+    )
 
     if inserted_file and trigger:
         file_path = os.path.join(UPLOAD_DIR, inserted_file)
         try:
             df_for_mapping = (
                 pd.read_excel(file_path)
-                if inserted_file.endswith((".xlsx", ".xls"))
+                if inserted_file.lower().endswith((".xlsx", ".xls"))
                 else pd.read_csv(file_path)
             )
         except Exception as exc:
@@ -225,7 +261,7 @@ def _render_import_panel():
             try:
                 df_raw = (
                     pd.read_excel(file_path)
-                    if inserted_file.endswith((".xlsx", ".xls"))
+                    if inserted_file.lower().endswith((".xlsx", ".xls"))
                     else pd.read_csv(file_path)
                 )
             except Exception as exc:
@@ -434,24 +470,14 @@ def _render_sfm_main(clear_downloads_func):
         f"Total Surface: {total_surface:,.2f} Msquare| "
         f"Escale: {selected_vessel.get('escale') or '—'} | "
         f"MRN: {selected_vessel.get('imo') or '—'}"
-        
-        
     )
 
-    # st.caption(
-    #     f"{len(df_lines)} manifest lines — {selected_vessel_name} | "
-    #     f"Escale: {selected_vessel.get('escale') or '—'} | "
-    #     f"IMO: {selected_vessel.get('imo') or '—'}"
-    # )
-
-
-    # this should be changed later 
     # ── Layout Controls ───────────────────────────────────────────────────
     col_layout1, col_layout2 = st.columns([2, 1])
     with col_layout1:
         layout_mode = st.radio(
             "Table View Mode",
-            [ "Full Height","Normal (600px)", "Compact (400px)"],
+            ["Full Height", "Normal (600px)", "Compact (400px)"],
             horizontal=True,
             key="sfm_layout_mode",
         )
