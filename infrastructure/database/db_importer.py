@@ -650,3 +650,92 @@ def update_changed_manifest_lines(
                 errors.append(f"Addition error for row: {exc}")
 
     return updated_count, added_count, deleted_count, errors
+
+
+#------------------------------------------------------------------
+def _identity_key(value) -> str | None:
+    """Normalise NAVIRE/ESCALE for matching; ignore placeholder values."""
+    text = _safe_str(value)
+    if text is None:
+        return None
+    return " ".join(text.split()).casefold()
+
+
+def _first_text_in_column(df: pd.DataFrame, column: str) -> str | None:
+    """Return the first non-empty value in a DataFrame column."""
+    if column not in df.columns:
+        return None
+
+    for value in df[column]:
+        text = _safe_str(value)
+        if text is not None:
+            return text
+    return None
+
+
+def _find_vessel_by_name_or_escale(
+    session,
+    vessel_name: str | None,
+    escale: str | None,
+) -> Vessel | None:
+    """Match a vessel by NAVIRE or ESCALE, refusing ambiguous matches."""
+    name_key = _identity_key(vessel_name)
+    escale_key = _identity_key(escale)
+
+    if name_key is None and escale_key is None:
+        return None
+
+    vessels = session.query(Vessel).all()
+
+    name_matches = [
+        vessel for vessel in vessels
+        if name_key is not None
+        and _identity_key(vessel.name) == name_key
+    ]
+    escale_matches = [
+        vessel for vessel in vessels
+        if escale_key is not None
+        and _identity_key(vessel.escale) == escale_key
+    ]
+
+    # When both identifiers match the same record, prefer that exact match.
+    if name_key is not None and escale_key is not None:
+        escale_ids = {vessel.id for vessel in escale_matches}
+        exact_matches = [
+            vessel for vessel in name_matches
+            if vessel.id in escale_ids
+        ]
+
+        if len(exact_matches) == 1:
+            return exact_matches[0]
+        if len(exact_matches) > 1:
+            raise ValueError(
+                "More than one vessel has this NAVIRE/ESCALE combination. "
+                "No manifest rows were changed."
+            )
+
+    matches = {
+        vessel.id: vessel
+        for vessel in name_matches + escale_matches
+    }
+
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    if len(matches) > 1:
+        raise ValueError(
+            "NAVIRE and ESCALE match different vessels, or the match is "
+            "ambiguous. No manifest rows were changed."
+        )
+
+    return None
+
+
+
+
+
+
+
+
+
+
+
