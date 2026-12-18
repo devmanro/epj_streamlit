@@ -33,14 +33,18 @@ from tools.tools import (
     process_bl_data,
 )
 from assets.constants.constants import UPLOAD_DIR, COLUMNS
+
 from infrastructure.database.db_importer import (
-    import_manifest_to_db,
+    sync_manifest_to_db,
     load_manifest_for_vessel,
     list_vessels,
     delete_vessel,
     update_vessel_name,
     replace_vessel_lines,
 )
+
+
+
 from modules.json_to_excel import extract_to_excel_flattened as gen_excel
 from modules.pdf_to_excel import extract_pdf_manifest_to_excel as gen_pdf_excel
 # from modules.Bl_tracking import render_tracking_ui
@@ -334,8 +338,8 @@ def _render_import_panel():
             )
 
         with st.spinner(f"Saving {len(df_clean)} rows to SQLite..."):
-            try:
-                inserted, skipped, row_errors = import_manifest_to_db(
+            try:                
+                inserted, skipped, row_errors = sync_manifest_to_db(
                     df_clean,
                     vessel_name=vname,
                     escale=escale or None,
@@ -350,12 +354,12 @@ def _render_import_panel():
         m1.metric("Rows Inserted", inserted)
         m2.metric("Duplicates Skipped", skipped)
         m3.metric("Row Errors", len(row_errors))
-
+            
         if inserted > 0:
-            st.success(f"{inserted} rows saved for vessel {vname} to SQLite!")
+            st.success(f"{inserted} manifest rows synchronized in SQLite.")
         else:
-            st.warning("No new rows inserted (all may be duplicates or errors).")
-
+            st.warning("No rows were inserted. Check the row errors above.")
+            
         if row_errors:
             with st.expander(f"{len(row_errors)} row error(s)", expanded=True):
                 for err in row_errors:
