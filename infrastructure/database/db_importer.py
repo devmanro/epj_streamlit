@@ -298,6 +298,143 @@ def import_manifest_to_db(
     return inserted, skipped, errors
 
 
+
+def sync_manifest_to_db(
+    df: pd.DataFrame,
+    vessel_name: str | None = None,
+    escale: str | None = None,
+    imo: str | None = None,
+    arrival_date: datetime | None = None,
+    target: str | None = None,
+) -> tuple[int, int, list[str]]:
+    """
+    Create a vessel or replace the manifest lines of a vessel matched by
+    NAVIRE or ESCALE.
+
+    Returns (inserted, duplicate_rows_skipped, row_errors).
+    Placeholder values such as "-" and "UNKNOWN" are not used as identifiers.
+    """
+    init_database(target)
+
+    df = df.copy()
+    df.columns = [str(column).strip() for column in df.columns]
+
+    incoming_name = (
+        _safe_str(vessel_name)
+        or _first_text_in_column(df, "NAVIRE")
+    )
+    incoming_escale = (
+        _safe_str(escale)
+        or _first_text_in_column(df, "ESCALE")
+    )
+    incoming_imo = (
+        _safe_str(imo)
+        or _first_text_in_column(df, "IMO_NAVIRE")
+    )
+
+    incoming_arrival = _safe_date(arrival_date)
+    if incoming_arrival is None and "ARRIVAL_DATE" in df.columns:
+        for value in df["ARRIVAL_DATE"]:
+            incoming_arrival = _safe_date(value)
+            if incoming_arrival is not None:
+                break
+
+    # Prepare and de-duplicate the new rows before deleting anything.
+    prepared_rows: list[tuple[object, dict]] = []
+    errors: list[str] = []
+    skipped = 0
+    seen_keys: set[tuple] = set()
+
+    for idx, row in df.iterrows():
+        fields: dict = {}
+
+        for excel_col, orm_field in _COL_MAP.items():
+            if excel_col not in df.columns:
+                continue
+
+            value = row[excel_col]
+            if orm_field in _FLOAT_FIELDS:
+                fields[orm_field] = _safe_float(value)
+            elif orm_field in _DATE_FIELDS:
+                fields[orm_field] = _safe_date(value)
+            else:
+                fields[orm_field] = _safe_str(value)
+
+        bl_code = fields.get("bl_code")
+        if not bl_code:
+            errors.append(f"Row {idx}: missing or empty B/L code — skipped.")
+            continue
+
+        row_key = (
+            bl_code,
+            fields.get("chassis_serial"),
+            fields.get("article"),
+        )
+        if row_key in seen_keys:
+            skipped += 1
+            continue
+
+        seen_keys.add(row_key)
+        prepared_rows.append((idx, fields))
+
+    # Do not wipe an existing manifest for an empty or invalid upload.
+    if not prepared_rows:
+        return 0, skipped, errors
+
+    inserted = 0
+
+    with get_session(target) as session:
+        vessel = _find_vessel_by_name_or_escale(
+            session,
+            incoming_name,
+            incoming_escale,
+        )
+
+        if vessel is None:
+            vessel = Vessel(
+                name=incoming_name or "UNKNOWN",
+                escale=incoming_escale,
+                imo=incoming_imo,
+                arrival_date=incoming_arrival or datetime.now(timezone.utc),
+            )
+            session.add(vessel)
+            session.flush()
+        else:
+            # Refresh metadata when the uploaded file provides valid values.
+            # Missing/placeholder values do not erase existing metadata.
+            if incoming_name is not None:
+                vessel.name = incoming_name
+            if incoming_escale is not None:
+                vessel.escale = incoming_escale
+            if incoming_imo is not None:
+                vessel.imo = incoming_imo
+            if incoming_arrival is not None:
+                vessel.arrival_date = incoming_arrival
+
+        # The uploaded file is the complete current manifest for this vessel.
+        session.query(ManifestLine).filter(
+            ManifestLine.vessel_id == vessel.id
+        ).delete(synchronize_session=False)
+        session.flush()
+
+        # Keep the per-row SAVEPOINT behavior used by the normal importer.
+        for idx, fields in prepared_rows:
+            try:
+                with session.begin_nested():
+                    session.add(ManifestLine(vessel_id=vessel.id, **fields))
+                    session.flush()
+                inserted += 1
+            except Exception as exc:
+                errors.append(f"Row {idx}: {type(exc).__name__}: {exc}")
+
+    return inserted, skipped, errors
+
+
+
+
+
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  READ-BACK HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
