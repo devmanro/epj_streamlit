@@ -38,8 +38,8 @@ def _base_url(id_instance: str, api_token: str, method: str) -> str:
     return f"{host}/waInstance{id_instance}/{method}/{api_token}"
 
 def _api_key():
-    key=st.secrets["api"]["WAHERO_API_KEY"]
-    
+    key = os.getenv("WAHERO_API_KEY", WAHERO_API_KEY)
+
     if not key:
         raise RuntimeError(
             "WAHERO_API_KEY is missing from Streamlit secrets."
