@@ -200,6 +200,41 @@ text_cols = [
 ]
 
 
+
+# ============================================================
+#  PATHS & PERSISTENCE
+# ============================================================
+
+DATA_DIR      = Path("data/manifests")
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+REMOVALS_FILE = DATA_DIR / "removals.json"
+
+# ============================================================
+#  COLORS
+# ============================================================
+
+CARGO_TYPE_COLORS = {
+    "divers":       "#FFD700",
+    "roro":         "#00C9FF",
+    "conteneur":    "#51CF66",
+    "vrac":         "#FF922B",
+    "hydrocarbure": "#FF6B6B",
+    "other":        "#868E96",
+}
+
+CLIENT_PALETTE = [
+    "#FFD700","#FF6B6B","#51CF66","#00C9FF","#FF922B",
+    "#CC5DE8","#74C0FC","#A9E34B","#F06595","#63E6BE",
+    "#FFA94D","#4DABF7","#DA77F2","#69DB7C","#FF8787",
+    "#FFE066","#66D9E8","#B197FC","#F783AC","#8CE99A",
+    "#FFD8A8","#A5D8FF","#E599F7","#C0EB75","#FFA8A8",
+    "#96F2D7","#FFEC99","#D0BFFF","#BAC8FF","#FFDEEB",
+]
+
+
+
+
+
 # to generate product_details  
 KEYWORD_RULES = [
     # ══════════════════════════════════════════════════════════

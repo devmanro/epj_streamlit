@@ -1,3 +1,4 @@
+import streamlit as st
 import os
 import math
 import pandas as pd
@@ -16,8 +17,7 @@ from assets.constants.constants import (
     # add more if you need them
 )
 
-from modules.M_tracker import COL_PRODUIT
-import streamlit as st
+
 
 from tools.tools import _compute_commodity_and_received_lines, _fill_entry_paragraph, group_sourcefile_by_client
 

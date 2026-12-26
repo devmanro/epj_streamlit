@@ -474,8 +474,17 @@ def _render_sfm_main(clear_downloads_func):
         f"Total Surface: {total_surface:,.2f} Msquare| "
         f"Escale: {selected_vessel.get('escale') or '—'} | "
         f"MRN: {selected_vessel.get('imo') or '—'}"
+               
     )
 
+    # st.caption(
+    #     f"{len(df_lines)} manifest lines — {selected_vessel_name} | "
+    #     f"Escale: {selected_vessel.get('escale') or '—'} | "
+    #     f"IMO: {selected_vessel.get('imo') or '—'}"
+    # )
+
+
+    # this should be changed later 
     # ── Layout Controls ───────────────────────────────────────────────────
     col_layout1, col_layout2 = st.columns([2, 1])
     with col_layout1:

@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean, Column, DateTime,
     Float, ForeignKey, Index, Integer,
-    String, Text, UniqueConstraint,
+    String, Text, UniqueConstraint,Date
 )
 from sqlalchemy.orm import relationship
 
@@ -138,3 +138,21 @@ class ManifestLine(Base):
             f"<ManifestLine id={self.id} bl={self.bl_code!r} "
             f"client={self.client!r} qty={self.manifested_qty}>"
         )
+
+
+
+
+
+
+class Removal(Base):
+    __tablename__ = "removals"
+
+    id          = Column(String, primary_key=True)
+    ship_key    = Column(String, nullable=False, index=True)
+    record_type = Column(String, nullable=False, default="removal")  # "landed" | "removal"
+    client      = Column(String, nullable=False)
+    bl_number   = Column(String, nullable=False, index=True)
+    qty         = Column(Float, nullable=False)
+    date        = Column(Date, nullable=False)
+    reference   = Column(String, default="")
+    created     = Column(DateTime, default=datetime.now)

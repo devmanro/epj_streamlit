@@ -161,6 +161,7 @@ def show_main_app():
     # Add to your navigation choices
     if choice == "Manifest Tracker":
         manifest_tracker(UPLOAD_DIR)
+        
     
     # ---------------------------------------------------------
     # 1 & 5. FILE MANAGER & GLOBAL DATABASE
