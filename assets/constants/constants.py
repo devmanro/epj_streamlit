@@ -7,11 +7,22 @@ from dotenv import load_dotenv
 load_dotenv()
 
 GROUP_NUM="+213696911757"
-# Tries Streamlit secrets first, falls back to environment variables, then defaults to ""
-ID_INSTANCE = st.secrets.get("ID_INSTANCE", os.getenv("ID_INSTANCE", ""))
-API_TOKEN = st.secrets.get("API_TOKEN", os.getenv("API_TOKEN", ""))
+# Streamlit secrets are optional for a local/portable build. API credentials
+# can be provided in .streamlit/secrets.toml or as environment variables.
+def _get_secret(key, default=""):
+    try:
+        return st.secrets.get(key, default)
+    except Exception:
+        return default
 
-WAHERO_API_KEY=st.secrets["api"]["WAHERO_API_KEY"]
+try:
+    _api_secrets = st.secrets.get("api", {})
+except Exception:
+    _api_secrets = {}
+
+ID_INSTANCE = os.getenv("ID_INSTANCE", _get_secret("ID_INSTANCE"))
+API_TOKEN = os.getenv("API_TOKEN", _get_secret("API_TOKEN"))
+WAHERO_API_KEY = os.getenv("WAHERO_API_KEY", _api_secrets.get("WAHERO_API_KEY", ""))
 
 
 #PATH_REPORTS="reports/"
